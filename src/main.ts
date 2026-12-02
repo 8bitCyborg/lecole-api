@@ -1,4 +1,3 @@
-// import 'dotenv/config';
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
 import cookieParser from 'cookie-parser';
@@ -10,7 +9,7 @@ async function bootstrap() {
     origin:
       process.env.APP_ENV === 'prod'
         ? 'https://lecole.app'
-        : ['http://localhost:5174', 'https://lecole-web.netlify.app'],
+        : ['http://localhost:5173', 'https://lecole-web.netlify.app'],
     credentials: true,
   });
   app.use(cookieParser() as any);

@@ -1,5 +1,7 @@
 import { ForbiddenException, Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
+import { MembershipStatus } from '@prisma/client';
 import { UserService } from '../user/user.service';
 import { AuthDto, LoginDto } from './dto/auth.dto';
 import { Tokens } from './types/tokens.type';
@@ -9,11 +11,19 @@ import { PrismaService } from '../prisma/prisma.service';
 
 @Injectable()
 export class AuthService {
+  /**
+   * A real bcrypt hash that no password can match. Compared against when the
+   * email is unknown so both branches of signin cost the same amount of time.
+   */
+  private static readonly DUMMY_HASH =
+    '$2b$10$MTI4ri.2ZZMqqIR102DajeNYbt9og63Ggfir6M.jK4iy3BMXKB9uW';
+
   constructor(
     private userService: UserService,
     private jwtService: JwtService,
     private prisma: PrismaService,
-  ) { }
+    private config: ConfigService,
+  ) {}
 
   async signupLocal(dto: AuthDto) {
     const hashedPassword = await this.hashData(dto.password);
@@ -29,37 +39,41 @@ export class AuthService {
     const hashedRt = await this.hashData(tokens.refresh_token);
     await this.userService.updateHashedRt(newUser.id, hashedRt);
 
-    const { password: _, ...user } = newUser;
-
-    return { user, tokens };
+    return { user: AuthService.toPublicUser(newUser), tokens };
   }
 
   async signinLocal(dto: LoginDto) {
     const user = await this.userService.findByEmail(dto.email);
-    if (!user || !user.password) throw new ForbiddenException('Incorrect Email/Password');
 
-    const passwordMatches = await bcrypt.compare(dto.password, user.password);
-    if (!passwordMatches) throw new ForbiddenException('Incorrect Email/Password');
+    // Compare even when the user is unknown, so a missing email is not
+    // distinguishable from a wrong password by response time.
+    const passwordMatches = await bcrypt.compare(
+      dto.password,
+      user?.password ?? AuthService.DUMMY_HASH,
+    );
+    if (!user || !user.password || !passwordMatches)
+      throw new ForbiddenException('Incorrect Email/Password');
 
-    const membership = await this.prisma.membership.findFirst({
-      where: { userId: user.id },
-      select: { schoolId: true, role: true }
-    });
+    const membership = await this.findActiveMembership(user.id);
+    if (!membership)
+      throw new ForbiddenException('No active school membership');
 
-    const tokens = await this.getTokens(user.id, user.email ?? '', membership?.schoolId || null);
+    const tokens = await this.getTokens(
+      user.id,
+      user.email ?? '',
+      membership.schoolId,
+    );
     const hashedRt = await this.hashData(tokens.refresh_token);
     await this.userService.updateHashedRt(user.id, hashedRt);
 
-    const { password: _, ...userData } = user;
-
     return {
       user: {
-        ...userData,
-        role: membership?.role,
+        ...AuthService.toPublicUser(user),
+        role: membership.role,
       },
       tokens,
     };
-  };
+  }
 
   async logout(userId: string) {
     await this.userService.clearHashedRt(userId);
@@ -73,35 +87,82 @@ export class AuthService {
     const rtMatches = await bcrypt.compare(rt, user.hashedRt);
     if (!rtMatches) throw new ForbiddenException('Access Denied');
 
-    const membership = await this.prisma.membership.findFirst({
-      where: { userId: user.id },
-      select: { schoolId: true }
-    });
+    const membership = await this.findActiveMembership(user.id);
+    if (!membership)
+      throw new ForbiddenException('No active school membership');
 
-    const tokens = await this.getTokens(user.id, user.email ?? '', membership?.schoolId || null);
+    const tokens = await this.getTokens(
+      user.id,
+      user.email ?? '',
+      membership.schoolId,
+    );
     const hashedRt = await this.hashData(tokens.refresh_token);
     await this.userService.updateHashedRt(user.id, hashedRt);
 
     return tokens;
   }
 
+  /**
+   * Whitelist of the user columns that are safe to hand back to a client.
+   * A whitelist rather than a delete-list, so new secret columns cannot leak
+   * by default: password and hashedRt are deliberately absent.
+   */
+  private static toPublicUser(user: {
+    id: string;
+    email: string | null;
+    firstName: string;
+    middleName: string | null;
+    lastName: string;
+    phone: string | null;
+    createdAt: Date;
+    updatedAt: Date;
+  }) {
+    return {
+      id: user.id,
+      email: user.email,
+      firstName: user.firstName,
+      middleName: user.middleName,
+      lastName: user.lastName,
+      phone: user.phone,
+      createdAt: user.createdAt,
+      updatedAt: user.updatedAt,
+    };
+  }
+
+  /**
+   * The membership that scopes a session to a single school.
+   * ACTIVE only, so suspended or pending memberships cannot hold a session.
+   * Ordered by role so a user in several schools resolves deterministically.
+   */
+  private findActiveMembership(userId: string) {
+    return this.prisma.membership.findFirst({
+      where: { userId, status: MembershipStatus.ACTIVE },
+      select: { schoolId: true, role: true },
+      orderBy: [{ role: 'asc' }, { id: 'asc' }],
+    });
+  }
+
   hashData(data: string) {
     return bcrypt.hash(data, 10);
   }
 
-  async getTokens(userId: string, email: string, schoolId: string | null): Promise<Tokens> {
+  async getTokens(
+    userId: string,
+    email: string,
+    schoolId: string | null,
+  ): Promise<Tokens> {
     const [at, rt] = await Promise.all([
       this.jwtService.signAsync(
         { sub: userId, email, schoolId },
         {
-          secret: process.env.JWT_AT_SECRET || 'at-secret',
+          secret: this.config.getOrThrow<string>('JWT_AT_SECRET'),
           expiresIn: 60 * 15, // 15 minutes
         },
       ),
       this.jwtService.signAsync(
         { sub: userId, email, schoolId },
         {
-          secret: process.env.JWT_RT_SECRET || 'rt-secret',
+          secret: this.config.getOrThrow<string>('JWT_RT_SECRET'),
           expiresIn: 60 * 60 * 24 * 7, // 7 days
         },
       ),
