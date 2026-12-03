@@ -12,6 +12,7 @@ import { CreateTermDto, UpdateTermDto } from './dto/term.dto';
 
 import { AuthService } from '../auth/auth.service';
 import { UserService } from '../user/user.service';
+import { MembershipRole } from '@prisma/client';
 
 @Injectable()
 export class SchoolService {
@@ -72,6 +73,7 @@ export class SchoolService {
       user.id,
       user.email ?? '',
       result.id,
+      MembershipRole.ADMIN,
     );
 
     const hashedRt = await this.authService.hashData(tokens.refresh_token);

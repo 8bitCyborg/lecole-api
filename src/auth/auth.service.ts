@@ -1,7 +1,7 @@
 import { ForbiddenException, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
-import { MembershipStatus } from '@prisma/client';
+import { MembershipRole, MembershipStatus } from '@prisma/client';
 import { UserService } from '../user/user.service';
 import { AuthDto, LoginDto } from './dto/auth.dto';
 import { Tokens } from './types/tokens.type';
@@ -35,7 +35,12 @@ export class AuthService {
       hashedPassword,
     });
 
-    const tokens = await this.getTokens(newUser.id, newUser.email ?? '', null);
+    const tokens = await this.getTokens(
+      newUser.id,
+      newUser.email ?? '',
+      null,
+      null,
+    );
     const hashedRt = await this.hashData(tokens.refresh_token);
     await this.userService.updateHashedRt(newUser.id, hashedRt);
 
@@ -62,6 +67,7 @@ export class AuthService {
       user.id,
       user.email ?? '',
       membership.schoolId,
+      membership.role,
     );
     const hashedRt = await this.hashData(tokens.refresh_token);
     await this.userService.updateHashedRt(user.id, hashedRt);
@@ -95,6 +101,7 @@ export class AuthService {
       user.id,
       user.email ?? '',
       membership.schoolId,
+      membership.role,
     );
     const hashedRt = await this.hashData(tokens.refresh_token);
     await this.userService.updateHashedRt(user.id, hashedRt);
@@ -150,22 +157,18 @@ export class AuthService {
     userId: string,
     email: string,
     schoolId: string | null,
+    role: MembershipRole | null,
   ): Promise<Tokens> {
+    const payload = { sub: userId, email, schoolId, role };
     const [at, rt] = await Promise.all([
-      this.jwtService.signAsync(
-        { sub: userId, email, schoolId },
-        {
-          secret: this.config.getOrThrow<string>('JWT_AT_SECRET'),
-          expiresIn: 60 * 15, // 15 minutes
-        },
-      ),
-      this.jwtService.signAsync(
-        { sub: userId, email, schoolId },
-        {
-          secret: this.config.getOrThrow<string>('JWT_RT_SECRET'),
-          expiresIn: 60 * 60 * 24 * 7, // 7 days
-        },
-      ),
+      this.jwtService.signAsync(payload, {
+        secret: this.config.getOrThrow<string>('JWT_AT_SECRET'),
+        expiresIn: 60 * 15, // 15 minutes
+      }),
+      this.jwtService.signAsync(payload, {
+        secret: this.config.getOrThrow<string>('JWT_RT_SECRET'),
+        expiresIn: 60 * 60 * 24 * 7, // 7 days
+      }),
     ]);
 
     return {
